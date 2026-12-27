@@ -16,15 +16,13 @@ from telegram.ext import (
     ConversationHandler, ContextTypes, filters
 )
 
-# Fix for Python 3.14 on Render
 try:
     asyncio.get_event_loop()
 except RuntimeError:
     asyncio.set_event_loop(asyncio.new_event_loop())
 
-# ---- Config ----
 ADMIN_IDS = [int(x) for x in os.environ.get("ADMIN_IDS", "9246655261").split(",")]
-DEPOSIT_ADDRESS = "TBD"          # Change this to your real wallet address
+DEPOSIT_ADDRESS = "TBD"
 BOT_NAME = "Meridian Investments"
 MIN_WITHDRAWAL_USD = 50.0
 WITHDRAWAL_NOTICE_DAYS = 7
@@ -104,7 +102,14 @@ def log(c, actor, action, target=None, payload=None):
     c.commit()
 
 
-# ---------- keyboards ----------
+async def reply(update, text, **kwargs):
+    """Works for both normal messages and button callbacks."""
+    if update.message:
+        return await update.message.reply_text(text, **kwargs)
+    if update.callback_query and update.callback_query.message:
+        return await update.callback_query.message.reply_text(text, **kwargs)
+
+
 def main_menu(uid):
     rows = [
         [KeyboardButton("📊 Dashboard"), KeyboardButton("📈 Performance")],
@@ -138,7 +143,6 @@ def cancel_kb():
     return ReplyKeyboardMarkup([[KeyboardButton("❌ Cancel")]], resize_keyboard=True)
 
 
-# ---------- texts ----------
 def dash_text(i, c):
     u = units_of(c, i["telegram_id"])
     n = nav(c)
@@ -174,7 +178,6 @@ def hist_text(i, c):
     )
 
 
-# ---------- handlers ----------
 async def start(update, ctx):
     uid = update.effective_user.id
     username = update.effective_user.username or update.effective_user.first_name or f"User{uid}"
@@ -302,6 +305,293 @@ async def cb(update, ctx):
         for r in d:
             lines.append(f"DEP #{r['id']} — {r['investor_id']} — ${r['amount']:.2f} → /confirmdeposit {r['id']}")
         for r in w:
+            lines.append(f"WD #{r['id']} — {r['investor_id']} — ${r['cash_estimate']:.2f} → /approvewithdraw {r['id']}")
+        if len(lines) == 1:
+            lines.append("Nothing pending.")
+        await q.message.reply_text("\n".join(lines))
+        return
+
+    if data == "admin_setnav":
+        c.close()
+        await q.message.reply_text("To set NAV, send:\n\n/setnav 2026-12-27 1.05")
+        return
+
+    if data == "admin_addinv":
+        c.close()
+        await q.message.reply_text("To add an investor manually, send:\n\n/addinvestor Full Name")
+        return
+
+    if data == "admin_broadcast":
+        c.close()
+        await q.message.reply_text("To broadcast, send:\n\n/broadcast Your message here")
+        return
+
+    c.close()
+
+
+K_NAME, K_COUNTRY, K_IDTYPE, K_IDNUM, K_PHOTO = range(5)
+
+
+async def kyc_start(update, ctx):
+    uid = update.effective_user.id
+    c = conn()
+    i = inv(c, uid)
+    c.close()
+    if not i:
+        return await reply(update, "Send /start first.")
+    await reply(update, "🪪 KYC — Step 1/5\n\nSend your full legal name.", reply_markup=cancel_kb())
+    return K_NAME
+
+
+async def kyc_name(update, ctx):
+    ctx.user_data["k_name"] = update.message.text
+    await update.message.reply_text("Step 2/5\n\nCountry of residence?", reply_markup=cancel_kb())
+    return K_COUNTRY
+
+
+async def kyc_country(update, ctx):
+    ctx.user_data["k_country"] = update.message.text
+    await update.message.reply_text("Step 3/5\n\nID type: passport / national ID / driver's license?", reply_markup=cancel_kb())
+    return K_IDTYPE
+
+
+async def kyc_idtype(update, ctx):
+    ctx.user_data["k_idtype"] = update.message.text
+    await update.message.reply_text("Step 4/5\n\nID number?", reply_markup=cancel_kb())
+    return K_IDNUM
+
+
+async def kyc_idnum(update, ctx):
+    ctx.user_data["k_idnum"] = update.message.text
+    await update.message.reply_text("Step 5/5\n\nSend a clear photo of your ID.", reply_markup=cancel_kb())
+    return K_PHOTO
+
+
+async def kyc_photo(update, ctx):
+    if not update.message.photo:
+        await update.message.reply_text("Please send a photo (not text).")
+        return K_PHOTO
+    fid = update.message.photo[-1].file_id
+    c = conn()
+    uid = update.effective_user.id
+    c.execute(
+        "INSERT INTO kyc_submissions(investor_id,full_name,country,id_type,id_number,photo_file_id,submitted_at) VALUES(?,?,?,?,?,?,?)",
+        (uid, ctx.user_data["k_name"], ctx.user_data["k_country"], ctx.user_data["k_idtype"], ctx.user_data["k_idnum"], fid, now())
+    )
+    c.execute("UPDATE investors SET kyc_status='pending' WHERE telegram_id=?", (uid,))
+    c.commit()
+    c.close()
+    await update.message.reply_text("✅ KYC submitted. We'll review it soon.", reply_markup=main_menu(uid))
+    for a in ADMIN_IDS:
+        try:
+            await ctx.bot.send_message(a, f"🪪 KYC pending from {uid} ({ctx.user_data['k_name']})\n/verifykyc {uid}")
+        except Exception:
+            pass
+    return ConversationHandler.END
+
+
+D_AMT, D_ASSET, D_TX = range(10, 13)
+
+
+async def dep_start(update, ctx):
+    uid = update.effective_user.id
+    c = conn()
+    i = inv(c, uid)
+    c.close()
+    if not i:
+        return await reply(update, "Send /start first.")
+    await reply(
+        update,
+        f"💰 Deposit\n\nSend crypto to this address:\n\n{DEPOSIT_ADDRESS}\n\nThen reply with the amount in USD (e.g. 500).",
+        reply_markup=cancel_kb()
+    )
+    return D_AMT
+
+
+async def dep_amt(update, ctx):
+    try:
+        a = float(update.message.text.replace("$", "").replace(",", "").strip())
+    except Exception:
+        await update.message.reply_text("Enter a number, e.g. 500")
+        return D_AMT
+    if a <= 0:
+        await update.message.reply_text("Must be positive.")
+        return D_AMT
+    ctx.user_data["d_amt"] = a
+    await update.message.reply_text("Which asset did you send? (BTC / ETH / USDT / USDC)", reply_markup=cancel_kb())
+    return D_ASSET
+
+
+async def dep_asset(update, ctx):
+    ctx.user_data["d_asset"] = update.message.text.strip()
+    await update.message.reply_text("Paste the transaction hash (txid):", reply_markup=cancel_kb())
+    return D_TX
+
+
+async def dep_tx(update, ctx):
+    tx = update.message.text.strip()
+    c = conn()
+    uid = update.effective_user.id
+    cur = c.execute(
+        "INSERT INTO deposits(investor_id,asset,amount,tx_hash,created_at) VALUES(?,?,?,?,?)",
+        (uid, ctx.user_data["d_asset"], ctx.user_data["d_amt"], tx, now())
+    )
+    did = cur.lastrowid
+    c.commit()
+    c.close()
+    await update.message.reply_text(
+        f"✅ Deposit request #{did} submitted. We'll verify and credit you.",
+        reply_markup=main_menu(uid)
+    )
+    for a in ADMIN_IDS:
+        try:
+            await ctx.bot.send_message(a, f"💵 Deposit #{did}: ${ctx.user_data['d_amt']:.2f} {ctx.user_data['d_asset']}\ntx: {tx}\n/confirmdeposit {did}")
+        except Exception:
+            pass
+    return ConversationHandler.END
+
+
+W_AMT, W_ADDR = range(20, 22)
+
+
+async def wd_start(update, ctx):
+    uid = update.effective_user.id
+    c = conn()
+    i = inv(c, uid)
+    if not i:
+        c.close()
+        return await reply(update, "Send /start first.")
+    if i["kyc_status"] != "verified":
+        c.close()
+        return await reply(
+            update,
+            "🪪 You must complete KYC before withdrawing. Tap 🪪 KYC to start.",
+            reply_markup=main_menu(uid)
+        )
+    u = units_of(c, uid)
+    n = nav(c)
+    c.close()
+    await reply(
+        update,
+        f"💸 Withdrawal\n\nMax: ${u*n:,.2f}\nMin: ${MIN_WITHDRAWAL_USD:.0f}\nNotice: {WITHDRAWAL_NOTICE_DAYS} days\n\nHow much (USD)?",
+        reply_markup=cancel_kb()
+    )
+    return W_AMT
+
+
+async def wd_amt(update, ctx):
+    try:
+        a = float(update.message.text.replace("$", "").replace(",", "").strip())
+    except Exception:
+        await update.message.reply_text("Enter a number.")
+        return W_AMT
+    c = conn()
+    uid = update.effective_user.id
+    u = units_of(c, uid)
+    n = nav(c)
+    c.close()
+    if a < MIN_WITHDRAWAL_USD:
+        await update.message.reply_text(f"Minimum is ${MIN_WITHDRAWAL_USD:.0f}.")
+        return W_AMT
+    if a > u * n:
+        await update.message.reply_text(f"Exceeds position (${u*n:,.2f}).")
+        return W_AMT
+    ctx.user_data["w_amt"] = a
+    ctx.user_data["w_units"] = a / n
+    await update.message.reply_text("Send the wallet address to receive funds:", reply_markup=cancel_kb())
+    return W_ADDR
+
+
+async def wd_addr(update, ctx):
+    addr = update.message.text.strip()
+    c = conn()
+    uid = update.effective_user.id
+    elig = (datetime.utcnow() + timedelta(days=WITHDRAWAL_NOTICE_DAYS)).isoformat(timespec="seconds")
+    cur = c.execute(
+        "INSERT INTO withdrawals(investor_id,units_requested,cash_estimate,destination_address,requested_at,eligible_at) VALUES(?,?,?,?,?,?)",
+        (uid, ctx.user_data["w_units"], ctx.user_data["w_amt"], addr, now(), elig)
+    )
+    wid = cur.lastrowid
+    c.commit()
+    c.close()
+    await update.message.reply_text(
+        f"✅ Withdrawal #{wid} submitted for ${ctx.user_data['w_amt']:,.2f}.\nEligible {elig[:10]} (notice period).",
+        reply_markup=main_menu(uid)
+    )
+    for a in ADMIN_IDS:
+        try:
+            await ctx.bot.send_message(a, f"📤 Withdrawal #{wid}: ${ctx.user_data['w_amt']:,.2f} → {addr}\n/approvewithdraw {wid}")
+        except Exception:
+            pass
+    return ConversationHandler.END
+
+
+async def cancel_conv(update, ctx):
+    uid = update.effective_user.id
+    await reply(update, "Cancelled. You're back at the main menu.", reply_markup=main_menu(uid))
+    return ConversationHandler.END
+
+
+def admin_only(fn):
+    async def w(update, ctx):
+        if not is_admin(update.effective_user.id):
+            await update.message.reply_text("Admin only.")
+            return
+        return await fn(update, ctx)
+    return w
+
+
+@admin_only
+async def setnav(update, ctx):
+    if len(ctx.args) != 2:
+        return await update.message.reply_text("Usage: /setnav YYYY-MM-DD PRICE")
+    d, p = ctx.args[0], float(ctx.args[1])
+    c = conn()
+    c.execute("INSERT OR REPLACE INTO nav_history(date,nav_per_unit) VALUES(?,?)", (d, p))
+    log(c, update.effective_user.id, "setnav", None, f"{d} {p}")
+    c.close()
+    await update.message.reply_text(f"✅ NAV set to ${p:.4f} for {d}.")
+
+
+@admin_only
+async def addinvestor(update, ctx):
+    if not ctx.args:
+        return await update.message.reply_text("Usage: /addinvestor Full Name")
+    name = " ".join(ctx.args)
+    code = f"INV{datetime.utcnow().strftime('%y%m%d%H%M%S')}"
+    c = conn()
+    c.execute("INSERT INTO investors(telegram_id,name,invite_code,created_at) VALUES(0,?,?,?)", (name, code, now()))
+    c.commit()
+    c.close()
+    await update.message.reply_text(f"✅ Created '{name}'.\nInvite code: {code}")
+
+
+@admin_only
+async def pending(update, ctx):
+    c = conn()
+    k = c.execute("SELECT * FROM kyc_submissions WHERE status='pending'").fetchall()
+    d = c.execute("SELECT * FROM deposits WHERE status='pending'").fetchall()
+    w = c.execute("SELECT * FROM withdrawals WHERE status='pending'").fetchall()
+    c.close()
+    lines = ["📋 PENDING\n"]
+    for r in k:
+        lines.append(f"KYC #{r['id']} — {r['investor_id']} — {r['full_name']} → /verifykyc {r['investor_id']}")
+    for r in d:
+        lines.append(f"DEP #{r['id']} — {r['investor_id']} — ${r['amount']:.2f} {r['asset']} → /confirmdeposit {r['id']}")
+    for r in w:
+        lines.append(f"WD #{r['id']} — {r['investor_id']} — ${r['cash_estimate']:.2f} → /approvewithdraw {r['id']}")
+    if len(lines) == 1:
+        lines.append("Nothing pending.")
+    await update.message.reply_text("\n".join(lines))
+
+
+@admin_only
+async def confirmdeposit(update, ctx):
+    if not ctx.args:
+        return await update.message.reply_text("Usage: /confirmdeposit ID")
+    did = int(ctx.args[0])
+    c = conn()
+    d   for r in w:
             lines.append(f"WD #{r['id']} — {r['investor_id']} — ${r['cash_estimate']:.2f} → /approvewithdraw {r['id']}")
         if len(lines) == 1:
             lines.append("Nothing pending.")
