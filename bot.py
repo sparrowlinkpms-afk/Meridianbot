@@ -1,6 +1,8 @@
 BOT_TOKEN = "9228605313:AAGQPX16xeKz5BoYuWyDmcyOVpUJXPWcV44"
 
 import sqlite3
+import asyncio
+asyncio.set_event_loop(asyncio.new_event_loop())
 from datetime import datetime, timedelta
 from telegram import Update, ReplyKeyboardMarkup, KeyboardButton, InlineKeyboardMarkup, InlineKeyboardButton
 from telegram.ext import (
