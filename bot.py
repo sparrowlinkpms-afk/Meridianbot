@@ -525,6 +525,21 @@ def main():
 
     print("Meridian bot starting...")
     app.run_polling()
+def run_web():
+    import os, threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"Meridian Bot is live")
+
+    port = int(os.environ.get("PORT", 8080))
+    server = HTTPServer(("0.0.0.0", port), H)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
 
 if __name__ == "__main__":
+    run_web()
     main()
+
