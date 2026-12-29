@@ -259,7 +259,7 @@ async def menu_router(update, ctx):
         await update.message.reply_text("⚙️ Admin Panel", reply_markup=admin_buttons())
     else:
         c.close()
-      async def cb(update, ctx):
+async def cb(update, ctx):
     q = update.callback_query
     await q.answer()
     uid = q.from_user.id
@@ -528,6 +528,8 @@ async def cancel_conv(update, ctx):
     uid = update.effective_user.id
     await reply(update, "Cancelled. You're back at the main menu.", reply_markup=main_menu(uid))
     return ConversationHandler.END
+
+
 def admin_only(fn):
     async def w(update, ctx):
         if not is_admin(update.effective_user.id):
