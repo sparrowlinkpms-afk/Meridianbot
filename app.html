@@ -1,0 +1,496 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>Meridian Investments</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --navy: #071527;
+    --navy-2: #0D213B;
+    --navy-3: #142E50;
+    --teal: #1FB6A6;
+    --text: #EDF4FC;
+    --muted: #8FA5C0;
+    --line: rgba(255,255,255,0.08);
+    --green: #27D17F;
+    --red: #FF5C7A;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  body {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    background: var(--navy);
+    color: var(--text);
+    min-height: 100vh;
+    padding-bottom: 90px;
+    overflow-x: hidden;
+  }
+  h1, h2, .balance-val, .brand, .fee-val {
+    font-family: 'Space Grotesk', 'Inter', sans-serif;
+    letter-spacing: -0.02em;
+  }
+  .mono { font-family: 'JetBrains Mono', monospace; }
+  .app { max-width: 520px; margin: 0 auto; padding: 18px 16px 28px; }
+  .topbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 22px; }
+  .brand-wrap { display: flex; align-items: center; gap: 10px; }
+  .brand-text { display: flex; flex-direction: column; line-height: 1.1; }
+  .brand-name { font-family: 'Space Grotesk'; font-weight: 700; font-size: 14px; letter-spacing: 0.08em; color: #fff; }
+  .brand-sub { font-size: 10px; letter-spacing: 0.18em; color: var(--teal); text-transform: uppercase; }
+  .user-pill {
+    background: var(--navy-2); border: 1px solid var(--line);
+    padding: 6px 12px; border-radius: 99px; font-size: 12px; color: var(--muted);
+  }
+  .page { display: none; animation: fade .18s ease; }
+  .page.active { display: block; }
+  @keyframes fade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+  h1 { font-size: 22px; margin-bottom: 6px; }
+  h2 { font-size: 17px; margin-bottom: 14px; }
+  .sub { color: var(--muted); font-size: 13px; margin-bottom: 18px; line-height: 1.5; }
+  .card {
+    background: var(--navy-2); border: 1px solid var(--line);
+    border-radius: 16px; padding: 18px; margin-bottom: 14px;
+  }
+  .card.accent { border-color: rgba(31,182,166,0.35); }
+  .balance-label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .1em; margin-bottom: 6px; font-weight: 600; }
+  .balance-val { font-size: 34px; font-weight: 700; margin-bottom: 8px; }
+  .pnl { font-size: 14px; font-weight: 600; margin-bottom: 18px; }
+  .green { color: var(--green); }
+  .red { color: var(--red); }
+  .mini-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .mini-box { background: var(--navy-3); border-radius: 12px; padding: 12px; }
+  .mini-box .k { color: var(--muted); font-size: 11px; margin-bottom: 4px; }
+  .mini-box .v { font-size: 15px; font-weight: 600; font-family: 'Space Grotesk'; }
+  .quick-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+  .btn {
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+    width: 100%; border: 0; cursor: pointer;
+    background: var(--teal); color: #041F1C; font-weight: 700; font-size: 14px;
+    padding: 14px; border-radius: 12px; font-family: 'Space Grotesk';
+  }
+  .btn-outline {
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+    width: 100%; cursor: pointer;
+    background: transparent; color: var(--text); font-weight: 600; font-size: 14px;
+    padding: 13px; border-radius: 12px; border: 1px solid var(--line);
+    font-family: 'Space Grotesk';
+  }
+  .btn svg, .btn-outline svg { width: 16px; height: 16px; stroke-width: 2; }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 14px 0 6px; font-weight: 500; }
+  input, select {
+    width: 100%; background: var(--navy); color: var(--text);
+    border: 1px solid var(--line); border-radius: 10px; padding: 13px;
+    font-size: 14px; outline: none; font-family: 'Inter';
+  }
+  input:focus, select:focus { border-color: var(--teal); }
+  .asset-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 10px 0 4px; }
+  .asset-chip {
+    background: var(--navy); border: 1px solid var(--line); border-radius: 12px;
+    padding: 12px 6px; text-align: center; cursor: pointer; font-weight: 600;
+    font-family: 'Space Grotesk'; font-size: 13px;
+  }
+  .asset-chip.active { border-color: var(--teal); background: rgba(31,182,166,0.12); color: var(--teal); }
+  .addr-box {
+    background: var(--navy); border: 1px dashed rgba(31,182,166,0.5);
+    border-radius: 12px; padding: 14px; word-break: break-all;
+    font-family: 'JetBrains Mono', monospace; font-size: 13px; color: var(--teal); margin: 10px 0;
+  }
+  .hidden { display: none !important; }
+  .form-msg { margin-top: 12px; font-size: 13px; color: var(--teal); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 10px 6px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 600; }
+  .chart-placeholder {
+    height: 160px; background: linear-gradient(180deg, rgba(31,182,166,0.18), rgba(31,182,166,0.0));
+    border: 1px solid var(--line); border-radius: 12px;
+    display: flex; align-items: center; justify-content: center;
+    color: var(--muted); font-size: 13px; margin-bottom: 14px;
+  }
+  .badge { display: inline-block; padding: 4px 10px; border-radius: 99px; font-size: 11px; font-weight: 700; text-transform: uppercase; }
+  .badge.ok { background: rgba(39,209,127,0.16); color: var(--green); }
+  .badge.pending { background: rgba(255,193,7,0.16); color: #FFC107; }
+  .badge.none { background: rgba(143,165,192,0.16); color: var(--muted); }
+  .admin-row { display: flex; justify-content: space-between; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+  .bottom-nav {
+    position: fixed; bottom: 0; left: 0; right: 0;
+    background: rgba(7,21,39,0.96); backdrop-filter: blur(12px);
+    border-top: 1px solid var(--line);
+    display: flex; justify-content: space-around;
+    padding: 8px 4px 12px; z-index: 99;
+  }
+  .nav-item {
+    flex: 1; text-align: center; color: var(--muted);
+    font-size: 10.5px; font-weight: 600; cursor: pointer;
+    padding: 4px 2px; border-radius: 10px;
+    display: flex; flex-direction: column; align-items: center; gap: 4px;
+  }
+  .nav-item svg { width: 20px; height: 20px; stroke-width: 1.8; }
+  .nav-item.active { color: var(--teal); }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <div class="topbar">
+    <div class="brand-wrap">
+      <svg width="30" height="30" viewBox="0 0 36 36" fill="none">
+        <rect width="36" height="36" rx="10" fill="#0D213B"/>
+        <path d="M9 25V11L18 19.5L27 11V25" stroke="#1FB6A6" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M9 25H27" stroke="#EDF4FC" stroke-width="1.2" stroke-linecap="round" opacity="0.35"/>
+      </svg>
+      <div class="brand-text">
+        <span class="brand-name">MERIDIAN</span>
+        <span class="brand-sub">Investments</span>
+      </div>
+    </div>
+    <div class="user-pill" id="userPill">Investor</div>
+  </div>
+
+  <!-- HOME -->
+  <div class="page active" id="page-home">
+    <div class="card accent">
+      <div class="balance-label">Total Position Value</div>
+      <div class="balance-val" id="homeValue">$0.00</div>
+      <div class="pnl" id="homePnl">$0.00 (0.00%)</div>
+      <div class="mini-grid">
+        <div class="mini-box"><div class="k">Units Held</div><div class="v" id="homeUnits">0.0000</div></div>
+        <div class="mini-box"><div class="k">Price / Unit</div><div class="v" id="homeNav">$1.0000</div></div>
+        <div class="mini-box"><div class="k">Deposited</div><div class="v" id="homeDep">$0.00</div></div>
+        <div class="mini-box"><div class="k">KYC Status</div><div class="v" id="homeKyc">none</div></div>
+      </div>
+    </div>
+
+    <div class="quick-actions">
+      <button class="btn" onclick="go('deposit')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 5v14M5 12h14" stroke-linecap="round"/></svg>
+        Deposit
+      </button>
+      <button class="btn-outline" onclick="go('withdraw')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 19V5M5 12l7 7 7-7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        Withdraw
+      </button>
+    </div>
+
+    <div class="card">
+      <h2>Recent Activity</h2>
+      <div id="homeHistory" class="sub" style="margin:0">No transactions yet.</div>
+    </div>
+  </div>
+
+  <!-- PERFORMANCE -->
+  <div class="page" id="page-performance">
+    <h1>Fund Performance</h1>
+    <p class="sub">Self-reported, unaudited track record. Past performance is not indicative of future results.</p>
+    <div class="card">
+      <div class="chart-placeholder">Equity Curve (placeholder)</div>
+      <table>
+        <thead><tr><th>Period</th><th>Return</th><th>Max DD</th></tr></thead>
+        <tbody>
+          <tr><td>Since Inception</td><td class="green">+XX.X%</td><td class="red">-X.X%</td></tr>
+          <tr><td>Last 12 Months</td><td class="green">+XX.X%</td><td class="red">-X.X%</td></tr>
+          <tr><td>Last 6 Months</td><td class="green">+XX.X%</td><td class="red">-X.X%</td></tr>
+          <tr><td>Sharpe Ratio</td><td>X.XX</td><td>—</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="card">
+      <h2>Strategy</h2>
+      <p class="sub" style="margin:0">Automated market-neutral strategy capturing short-term volatility and price differences across liquid crypto markets. Not dependent on market direction.</p>
+    </div>
+  </div>
+
+  <!-- DEPOSIT -->
+  <div class="page" id="page-deposit">
+    <h1>Deposit Funds</h1>
+    <p class="sub">Select the asset you are sending first. We will show the correct address for that network.</p>
+    <div class="card">
+      <div class="balance-label">1. Choose Asset</div>
+      <div class="asset-grid" id="assetGrid">
+        <div class="asset-chip" data-asset="USDT" onclick="selectAsset('USDT')">USDT</div>
+        <div class="asset-chip" data-asset="BTC" onclick="selectAsset('BTC')">BTC</div>
+        <div class="asset-chip" data-asset="ETH" onclick="selectAsset('ETH')">ETH</div>
+        <div class="asset-chip" data-asset="BNB" onclick="selectAsset('BNB')">BNB</div>
+        <div class="asset-chip" data-asset="SOL" onclick="selectAsset('SOL')">SOL</div>
+        <div class="asset-chip" data-asset="TRX" onclick="selectAsset('TRX')">TRX</div>
+      </div>
+      <div id="addrSection" class="hidden">
+        <label>Deposit Address (<span id="selAssetLabel">USDT</span>)</label>
+        <div class="addr-box" id="depAddr">Select an asset</div>
+        <button class="btn-outline" onclick="copyAddr()">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 012-2h10"/></svg>
+          Copy Address
+        </button>
+        <label>Amount in USD ($500 minimum)</label>
+        <input type="number" id="depAmt" placeholder="500" />
+        <label>Transaction Hash (TxID)</label>
+        <input type="text" id="depTx" placeholder="Paste transaction hash" class="mono" />
+        <div style="margin-top:16px">
+          <button class="btn" onclick="submitDeposit()">Submit Deposit Request</button>
+        </div>
+        <div class="form-msg" id="depMsg"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- WITHDRAW -->
+  <div class="page" id="page-withdraw">
+    <h1>Withdraw Funds</h1>
+    <p class="sub">Minimum $50 · 7-day notice period · KYC must be verified.</p>
+    <div class="card">
+      <div class="mini-grid" style="margin-bottom:14px">
+        <div class="mini-box"><div class="k">Available Value</div><div class="v" id="wdMax">$0.00</div></div>
+        <div class="mini-box"><div class="k">KYC Status</div><div class="v" id="wdKyc">none</div></div>
+      </div>
+      <label>Amount in USD ($50 min)</label>
+      <input type="number" id="wdAmt" placeholder="50" />
+      <label>Destination Wallet Address</label>
+      <input type="text" id="wdAddr" placeholder="Your crypto wallet address" class="mono" />
+      <div style="margin-top:16px">
+        <button class="btn" onclick="submitWithdraw()">Request Withdrawal</button>
+      </div>
+      <div class="form-msg" id="wdMsg"></div>
+    </div>
+  </div>
+
+  <!-- PROFILE / KYC -->
+  <div class="page" id="page-profile">
+    <h1>Profile &amp; KYC</h1>
+    <p class="sub">Verify your identity to unlock withdrawals.</p>
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+        <span style="font-weight:700">KYC Status</span>
+        <span class="badge none" id="profKycBadge">none</span>
+      </div>
+      <label>Full Legal Name</label>
+      <input type="text" id="kycName" placeholder="Jane Doe" />
+      <label>Country of Residence</label>
+      <input type="text" id="kycCountry" placeholder="United States" />
+      <label>ID Type</label>
+      <select id="kycIdType">
+        <option>Passport</option>
+        <option>National ID</option>
+        <option>Driver's License</option>
+      </select>
+      <label>ID Number</label>
+      <input type="text" id="kycIdNum" placeholder="ID number" />
+      <div style="margin-top:16px">
+        <button class="btn" onclick="submitKyc()">Submit KYC</button>
+      </div>
+      <div class="form-msg" id="kycMsg"></div>
+    </div>
+  </div>
+
+  <!-- ADMIN -->
+  <div class="page" id="page-admin">
+    <h1>Admin Panel</h1>
+    <p class="sub">Manage NAV and pending items.</p>
+    <div class="card">
+      <h2>Update Fund Price (NAV)</h2>
+      <label>Date (YYYY-MM-DD)</label>
+      <input type="text" id="admNavDate" placeholder="2026-12-29" />
+      <label>New Price per Unit</label>
+      <input type="number" step="0.0001" id="admNavPrice" placeholder="1.0500" />
+      <div style="margin-top:14px">
+        <button class="btn" onclick="adminSetNav()">Update Price</button>
+      </div>
+      <div class="form-msg" id="admNavMsg"></div>
+    </div>
+    <div class="card">
+      <h2>Pending Requests</h2>
+      <div id="admPending" class="sub" style="margin:0">Loading…</div>
+    </div>
+  </div>
+
+  <!-- BOTTOM NAV -->
+  <div class="bottom-nav">
+    <div class="nav-item active" data-page="home" onclick="go('home')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg>
+      Home
+    </div>
+    <div class="nav-item" data-page="performance" onclick="go('performance')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/></svg>
+      Performance
+    </div>
+    <div class="nav-item" data-page="deposit" onclick="go('deposit')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>
+      Deposit
+    </div>
+    <div class="nav-item" data-page="withdraw" onclick="go('withdraw')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 4v16M6 14l6 6 6-6"/></svg>
+      Withdraw
+    </div>
+    <div class="nav-item" data-page="profile" onclick="go('profile')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 5-6 8-6s6.5 2 8 6"/></svg>
+      Profile
+    </div>
+    <div class="nav-item" data-page="admin" id="navAdmin" style="display:none" onclick="go('admin')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 11-4 0v-.09a1.65 1.65 0 00-1-1.51 1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 110-4h.09a1.65 1.65 0 001.51-1 1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06a1.65 1.65 0 001.82.33h.01a1.65 1.65 0 001-1.51V3a2 2 0 114 0v.09a1.65 1.65 0 001 1.51h.01a1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82v.01a1.65 1.65 0 001.51 1H21a2 2 0 110 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
+      Admin
+    </div>
+  </div>
+</div>
+
+<script>
+const tg = window.Telegram?.WebApp;
+if (tg) { tg.ready(); tg.expand(); }
+
+let TG_ID = 9246655261;
+let IS_ADMIN = false;
+let DEP_ADDRESSES = {};
+let SELECTED_ASSET = "";
+
+function go(page) {
+  document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+  const el = document.getElementById('page-' + page);
+  if (el) el.classList.add('active');
+  document.querySelectorAll('.nav-item').forEach(n => {
+    n.classList.toggle('active', n.dataset.page === page);
+  });
+  if (page === 'admin') loadPending();
+  if (page === 'home') loadMe();
+  window.scrollTo(0, 0);
+}
+
+function copyAddr() {
+  const addr = DEP_ADDRESSES[SELECTED_ASSET] || "";
+  if (!addr) return;
+  if (navigator.clipboard) navigator.clipboard.writeText(addr);
+  alert("Address copied");
+}
+
+function selectAsset(asset) {
+  SELECTED_ASSET = asset;
+  document.querySelectorAll('.asset-chip').forEach(c => {
+    c.classList.toggle('active', c.dataset.asset === asset);
+  });
+  document.getElementById('selAssetLabel').textContent = asset;
+  document.getElementById('depAddr').textContent = DEP_ADDRESSES[asset] || "Address not set";
+  document.getElementById('addrSection').classList.remove('hidden');
+}
+
+async function api(path, method = "GET", body = null) {
+  const opts = { method, headers: { "Content-Type": "application/json" } };
+  if (body) opts.body = JSON.stringify(body);
+  const res = await fetch(path, opts);
+  return await res.json();
+}
+
+async function boot() {
+  const u = tg?.initDataUnsafe?.user;
+  if (u && u.id) TG_ID = u.id;
+  document.getElementById("userPill").textContent =
+    u?.username ? "@" + u.username : (u?.first_name || "Todd");
+  await loadMe();
+}
+
+async function loadMe() {
+  try {
+    const d = await api(`/api/me?tg_id=${TG_ID}`);
+    if (d.ok) {
+      IS_ADMIN = d.is_admin;
+      DEP_ADDRESSES = d.deposit_addresses || {};
+      if (IS_ADMIN) document.getElementById("navAdmin").style.display = "flex";
+      renderMe(d);
+      document.getElementById("userPill").textContent = d.name || "Todd";
+    } else {
+      document.getElementById("userPill").textContent = d.error || "Error";
+    }
+  } catch (err) {
+    document.getElementById("userPill").textContent = "Offline";
+  }
+}
+
+function renderMe(d) {
+  const val = d.value || 0;
+  const cost = d.deposited || 0;
+  const pnl = val - cost;
+  const pct = cost > 0 ? (pnl / cost) * 100 : 0;
+
+  document.getElementById("homeValue").textContent =
+    "$" + val.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const pnlEl = document.getElementById("homePnl");
+  pnlEl.textContent = `${pnl >= 0 ? "+" : ""}$${pnl.toFixed(2)} (${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%)`;
+  pnlEl.className = "pnl " + (pnl >= 0 ? "green" : "red");
+
+  document.getElementById("homeUnits").textContent = (d.units || 0).toFixed(4);
+  document.getElementById("homeNav").textContent = "$" + (d.nav || 1).toFixed(4);
+  document.getElementById("homeDep").textContent =
+    "$" + cost.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  document.getElementById("homeKyc").textContent = d.kyc_status || "none";
+  document.getElementById("wdMax").textContent = "$" + val.toFixed(2);
+  document.getElementById("wdKyc").textContent = d.kyc_status || "none";
+
+  const badge = document.getElementById("profKycBadge");
+  badge.textContent = d.kyc_status || "none";
+  badge.className = "badge " + (d.kyc_status === "verified" ? "ok" : (d.kyc_status === "pending" ? "pending" : "none"));
+
+  if (d.history && d.history.length) {
+    document.getElementById("homeHistory").innerHTML = d.history.map(h =>
+      `<div class="admin-row"><span>${h.created_at.slice(0, 10)} · ${h.type}</span><span>${h.cash_amount >= 0 ? "+" : ""}$${h.cash_amount.toFixed(2)}</span></div>`
+    ).join("");
+  }
+}
+
+async function submitDeposit() {
+  if (!SELECTED_ASSET) return document.getElementById("depMsg").textContent = "Select an asset first.";
+  const amount = parseFloat(document.getElementById("depAmt").value);
+  const tx = document.getElementById("depTx").value.trim();
+  const msg = document.getElementById("depMsg");
+  if (!amount || amount < 500) return msg.textContent = "Minimum deposit is $500.";
+  if (!tx) return msg.textContent = "Paste the transaction hash.";
+  const r = await api("/api/deposit", "POST", { tg_id: TG_ID, amount, asset: SELECTED_ASSET, tx });
+  msg.textContent = r.ok ? `Deposit #${r.id} submitted for verification.` : ("Error: " + r.error);
+  if (r.ok) loadMe();
+}
+
+async function submitWithdraw() {
+  const amount = parseFloat(document.getElementById("wdAmt").value);
+  const addr = document.getElementById("wdAddr").value.trim();
+  const msg = document.getElementById("wdMsg");
+  if (!amount || amount < 50) return msg.textContent = "Minimum withdrawal is $50.";
+  if (!addr) return msg.textContent = "Enter a wallet address.";
+  const r = await api("/api/withdraw", "POST", { tg_id: TG_ID, amount, address: addr });
+  msg.textContent = r.ok ? `Withdrawal #${r.id} requested. Eligible after 7 days.` : ("Error: " + r.error);
+  if (r.ok) loadMe();
+}
+
+async function submitKyc() {
+  const full_name = document.getElementById("kycName").value.trim();
+  const country = document.getElementById("kycCountry").value.trim();
+  const id_type = document.getElementById("kycIdType").value;
+  const id_number = document.getElementById("kycIdNum").value.trim();
+  const msg = document.getElementById("kycMsg");
+  if (!full_name || !country || !id_number) return msg.textContent = "Fill all fields.";
+  const r = await api("/api/kyc", "POST", { tg_id: TG_ID, full_name, country, id_type, id_number });
+  msg.textContent = r.ok ? "KYC submitted. Awaiting verification." : ("Error: " + r.error);
+  if (r.ok) loadMe();
+}
+
+async function adminSetNav() {
+  const date = document.getElementById("admNavDate").value.trim();
+  const price = parseFloat(document.getElementById("admNavPrice").value);
+  const msg = document.getElementById("admNavMsg");
+  if (!date || !price) return msg.textContent = "Enter date and price.";
+  const r = await api("/api/admin/setnav", "POST", { tg_id: TG_ID, date, price });
+  msg.textContent = r.ok ? `NAV updated to $${price.toFixed(4)}.` : ("Error: " + r.error);
+  if (r.ok) loadMe();
+}
+
+async function loadPending() {
+  const r = await api(`/api/admin/pending?tg_id=${TG_ID}`);
+  const box = document.getElementById("admPending");
+  if (!r.ok) { box.textContent = r.error || "Admin only."; return; }
+  let html = "";
+  r.kyc.forEach(k => html += `<div class="admin-row"><span>KYC #${k.id} · ${k.full_name} (${k.investor_id})</span></div>`);
+  r.deposits.forEach(d => html += `<div class="admin-row"><span>DEP #${d.id} · $${d.amount} (${d.investor_id})</span></div>`);
+  r.withdrawals.forEach(w => html += `<div class="admin-row"><span>WD #${w.id} · $${w.cash_estimate} (${w.investor_id})</span></div>`);
+  box.innerHTML = html || "Nothing pending.";
+}
+
+boot();
+</script>
+</body>
+</html>
