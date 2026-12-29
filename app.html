@@ -522,7 +522,10 @@ function renderMe(d) {
 
 <script>
 const tg = window.Telegram?.WebApp;
-if (tg) { tg.ready(); tg.expand(); }
+if (tg) {
+  tg.ready();
+  tg.expand();
+}
 
 let TG_ID = 0;
 let IS_ADMIN = false;
@@ -564,13 +567,14 @@ async function api(path, method = "GET", body = null) {
 }
 
 async function boot() {
-  // Wait briefly for Telegram to inject user data
+  // Wait up to 2 seconds for Telegram to pass user data
   for (let i = 0; i < 10 && !tg?.initDataUnsafe?.user; i++) {
     await new Promise(r => setTimeout(r, 200));
   }
   const u = tg?.initDataUnsafe?.user;
-  TG_ID = u?.id || 9246655261; // fallback for testing from your own account
-  document.getElementById("userPill").textContent = u?.username ? "@" + u.username : (u?.first_name || "Investor");
+  TG_ID = u?.id || 9246655261; // fallback to your admin ID if opened outside Telegram
+  document.getElementById("userPill").textContent =
+    u?.username ? "@" + u.username : (u?.first_name || "Investor");
 
   try {
     const data = await api(`/api/me?tg_id=${TG_ID}`);
@@ -594,14 +598,16 @@ function renderMe(d) {
   const pnl = val - cost;
   const pct = cost > 0 ? (pnl / cost) * 100 : 0;
 
-  document.getElementById("homeValue").textContent = "$" + val.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2});
+  document.getElementById("homeValue").textContent =
+    "$" + val.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const pnlEl = document.getElementById("homePnl");
   pnlEl.textContent = `${pnl >= 0 ? "+" : ""}$${pnl.toFixed(2)} (${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%)`;
   pnlEl.className = "pnl " + (pnl >= 0 ? "green" : "red");
 
   document.getElementById("homeUnits").textContent = (d.units || 0).toFixed(4);
   document.getElementById("homeNav").textContent = "$" + (d.nav || 1).toFixed(4);
-  document.getElementById("homeDep").textContent = "$" + cost.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2});
+  document.getElementById("homeDep").textContent =
+    "$" + cost.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   document.getElementById("homeKyc").textContent = d.kyc_status || "none";
   document.getElementById("wdMax").textContent = "$" + val.toFixed(2);
   document.getElementById("wdKyc").textContent = d.kyc_status || "none";
@@ -612,15 +618,74 @@ function renderMe(d) {
 
   if (d.history && d.history.length) {
     document.getElementById("homeHistory").innerHTML = d.history.map(h =>
-      `<div class="admin-row"><span>${h.created_at.slice(0,10)} · ${h.type}</span><span>${h.cash_amount >= 0 ? "+" : ""}$${h.cash_amount.toFixed(2)}</span></div>`
+      `<div class="admin-row"><span>${h.created_at.slice(0, 10)} · ${h.type}</span><span>${h.cash_amount >= 0 ? "+" : ""}$${h.cash_amount.toFixed(2)}</span></div>`
     ).join("");
   }
 }
 
 async function loadMe() {
+  if (!TG_ID) return;
   const d = await api(`/api/me?tg_id=${TG_ID}`);
   if (d.ok) renderMe(d);
 }
+
+async function submitDeposit() {
+  if (!SELECTED_ASSET) return document.getElementById("depMsg").textContent = "Select an asset first.";
+  const amount = parseFloat(document.getElementById("depAmt").value);
+  const tx = document.getElementById("depTx").value.trim();
+  const msg = document.getElementById("depMsg");
+  if (!amount || amount < 500) return msg.textContent = "Minimum deposit is $500.";
+  if (!tx) return msg.textContent = "Paste the transaction hash.";
+  const r = await api("/api/deposit", "POST", { tg_id: TG_ID, amount, asset: SELECTED_ASSET, tx });
+  msg.textContent = r.ok ? `Deposit #${r.id} submitted for verification.` : ("Error: " + r.error);
+  if (r.ok) loadMe();
+}
+
+async function submitWithdraw() {
+  const amount = parseFloat(document.getElementById("wdAmt").value);
+  const addr = document.getElementById("wdAddr").value.trim();
+  const msg = document.getElementById("wdMsg");
+  if (!amount || amount < 50) return msg.textContent = "Minimum withdrawal is $50.";
+  if (!addr) return msg.textContent = "Enter a wallet address.";
+  const r = await api("/api/withdraw", "POST", { tg_id: TG_ID, amount, address: addr });
+  msg.textContent = r.ok ? `Withdrawal #${r.id} requested. Eligible after 7 days.` : ("Error: " + r.error);
+  if (r.ok) loadMe();
+}
+
+async function submitKyc() {
+  const full_name = document.getElementById("kycName").value.trim();
+  const country = document.getElementById("kycCountry").value.trim();
+  const id_type = document.getElementById("kycIdType").value;
+  const id_number = document.getElementById("kycIdNum").value.trim();
+  const msg = document.getElementById("kycMsg");
+  if (!full_name || !country || !id_number) return msg.textContent = "Fill all fields.";
+  const r = await api("/api/kyc", "POST", { tg_id: TG_ID, full_name, country, id_type, id_number });
+  msg.textContent = r.ok ? "KYC submitted. Awaiting verification." : ("Error: " + r.error);
+  if (r.ok) loadMe();
+}
+
+async function adminSetNav() {
+  const date = document.getElementById("admNavDate").value.trim();
+  const price = parseFloat(document.getElementById("admNavPrice").value);
+  const msg = document.getElementById("admNavMsg");
+  if (!date || !price) return msg.textContent = "Enter date and price.";
+  const r = await api("/api/admin/setnav", "POST", { tg_id: TG_ID, date, price });
+  msg.textContent = r.ok ? `NAV updated to $${price.toFixed(4)}.` : ("Error: " + r.error);
+  if (r.ok) loadMe();
+}
+
+async function loadPending() {
+  const r = await api(`/api/admin/pending?tg_id=${TG_ID}`);
+  const box = document.getElementById("admPending");
+  if (!r.ok) { box.textContent = r.error || "Admin only."; return; }
+  let html = "";
+  r.kyc.forEach(k => html += `<div class="admin-row"><span>KYC #${k.id} · ${k.full_name} (${k.investor_id})</span></div>`);
+  r.deposits.forEach(d => html += `<div class="admin-row"><span>DEP #${d.id} · $${d.amount} (${d.investor_id})</span></div>`);
+  r.withdrawals.forEach(w => html += `<div class="admin-row"><span>WD #${w.id} · $${w.cash_estimate} (${w.investor_id})</span></div>`);
+  box.innerHTML = html || "Nothing pending.";
+}
+
+boot();
 </script>
 </body>
 </html>
