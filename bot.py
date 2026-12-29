@@ -1,0 +1,438 @@
+BOT_TOKEN = "9228605313:AAGQPX16xeKz5BoYuWyDmcyOVpUJXPWcV44"
+
+import asyncio
+import json
+import os
+import sqlite3
+import threading
+from datetime import datetime, timedelta
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import urlparse, parse_qs
+
+from telegram import Update, InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
+from telegram.ext import Application, CommandHandler, MessageHandler, filters
+
+try:
+    asyncio.get_event_loop()
+except RuntimeError:
+    asyncio.set_event_loop(asyncio.new_event_loop())
+
+ADMIN_IDS = [int(x) for x in os.environ.get("ADMIN_IDS", "9246655261").split(",")]
+
+DEPOSIT_ADDRESSES = {
+    "USDT_TRC20": {"label": "USDT (TRC-20)", "address": "TBD_USDT_TRC20", "network": "TRON (TRC-20)"},
+    "USDT_ERC20": {"label": "USDT (ERC-20)", "address": "TBD_USDT_ERC20", "network": "Ethereum (ERC-20)"},
+    "BTC": {"label": "BTC (Bitcoin)", "address": "TBD_BTC", "network": "Bitcoin"},
+    "ETH": {"label": "ETH (ERC-20)", "address": "TBD_ETH", "network": "Ethereum (ERC-20)"},
+    "BNB": {"label": "BNB (BEP-20)", "address": "TBD_BNB", "network": "BNB Smart Chain (BEP-20)"},
+    "SOL": {"label": "SOL (Solana)", "address": "TBD_SOL", "network": "Solana"},
+    "TRX": {"label": "TRX (TRON)", "address": "TBD_TRX", "network": "TRON"},
+}
+
+BOT_NAME = "Meridian Investments"
+MIN_WITHDRAWAL_USD = 50.0
+WITHDRAWAL_NOTICE_DAYS = 7
+DB = "meridian.db"
+PUBLIC_URL = os.environ.get("RENDER_EXTERNAL_URL", "https://meridianbot-aixd.onrender.com")
+
+
+def now():
+    return datetime.utcnow().isoformat(timespec="seconds")
+
+
+def conn():
+    c = sqlite3.connect(DB)
+    c.row_factory = sqlite3.Row
+    return c
+
+
+def init_db():
+    c = conn()
+    c.executescript("""
+    CREATE TABLE IF NOT EXISTS investors(
+        telegram_id INTEGER PRIMARY KEY, name TEXT, invite_code TEXT UNIQUE,
+        kyc_status TEXT DEFAULT 'none', status TEXT DEFAULT 'active', created_at TEXT);
+    CREATE TABLE IF NOT EXISTS units_ledger(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, investor_id INTEGER, type TEXT,
+        units_delta REAL, nav_at_event REAL, cash_amount REAL, ref_id INTEGER, created_at TEXT);
+    CREATE TABLE IF NOT EXISTS nav_history(
+        date TEXT PRIMARY KEY, nav_per_unit REAL, note TEXT);
+    CREATE TABLE IF NOT EXISTS deposits(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, investor_id INTEGER, asset TEXT,
+        amount REAL, tx_hash TEXT, status TEXT DEFAULT 'pending', created_at TEXT, confirmed_at TEXT);
+    CREATE TABLE IF NOT EXISTS withdrawals(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, investor_id INTEGER, units_requested REAL,
+        cash_estimate REAL, destination_address TEXT, status TEXT DEFAULT 'pending',
+        requested_at TEXT, eligible_at TEXT, processed_at TEXT, tx_hash TEXT);
+    CREATE TABLE IF NOT EXISTS kyc_submissions(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, investor_id INTEGER, full_name TEXT, country TEXT,
+        id_type TEXT, id_number TEXT, photo_file_id TEXT, status TEXT DEFAULT 'pending',
+        submitted_at TEXT, reviewed_at TEXT);
+    CREATE TABLE IF NOT EXISTS audit_log(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, actor INTEGER, action TEXT, target_id INTEGER,
+        payload TEXT, created_at TEXT);
+    """)
+    if c.execute("SELECT COUNT(*) FROM nav_history").fetchone()[0] == 0:
+        c.execute("INSERT INTO nav_history(date,nav_per_unit,note) VALUES(?,?,?)",
+                  (datetime.utcnow().strftime("%Y-%m-%d"), 1.00, "inception"))
+    c.commit()
+    c.close()
+
+
+def nav(c):
+    r = c.execute("SELECT nav_per_unit FROM nav_history ORDER BY date DESC LIMIT 1").fetchone()
+    return r["nav_per_unit"] if r else 1.00
+
+
+def units_of(c, tid):
+    return c.execute("SELECT COALESCE(SUM(units_delta),0) u FROM units_ledger WHERE investor_id=?", (tid,)).fetchone()["u"]
+
+
+def inv(c, tid):
+    return c.execute("SELECT * FROM investors WHERE telegram_id=?", (tid,)).fetchone()
+
+
+def ensure_inv(c, tid, name):
+    i = inv(c, tid)
+    if not i:
+        c.execute("INSERT INTO investors(telegram_id,name,invite_code,kyc_status,created_at) VALUES(?,?,?,?,?)",
+                  (tid, name, None, "none", now()))
+        c.commit()
+        i = inv(c, tid)
+    return i
+
+
+def is_admin(uid):
+    return uid in ADMIN_IDS
+
+
+def log(c, actor, action, target=None, payload=None):
+    c.execute("INSERT INTO audit_log(actor,action,target_id,payload,created_at) VALUES(?,?,?,?,?)",
+              (actor, action, target, str(payload) if payload else None, now()))
+    c.commit()
+
+
+def open_app_kb():
+    url = PUBLIC_URL.rstrip("/") + "/app"
+    return InlineKeyboardMarkup([[InlineKeyboardButton("Open Meridian App", web_app=WebAppInfo(url=url))]])
+
+
+async def start(update, ctx):
+    uid = update.effective_user.id
+    username = update.effective_user.username or update.effective_user.first_name or f"User{uid}"
+    c = conn()
+    i = ensure_inv(c, uid, username)
+    c.close()
+    await update.message.reply_text(
+        f"Welcome to {BOT_NAME}, {i['name']}!\n\nTap below to open your dashboard:",
+        reply_markup=open_app_kb()
+    )
+
+
+async def app_cmd(update, ctx):
+    await start(update, ctx)
+
+
+async def handle_text(update, ctx):
+    text = update.message.text
+    if text.startswith("/start") or text.startswith("/app"):
+        return await start(update, ctx)
+    await update.message.reply_text("Please use the button below to open the Meridian App:", reply_markup=open_app_kb())
+def api_me(tg_id):
+    c = conn()
+    i = inv(c, tg_id)
+    if not i:
+        c.close()
+        return {"ok": False, "error": "Investor not found"}
+    u = units_of(c, tg_id)
+    n = nav(c)
+    cost = c.execute("SELECT COALESCE(SUM(cash_amount),0) s FROM units_ledger WHERE investor_id=? AND type='deposit'", (tg_id,)).fetchone()["s"]
+    hist = c.execute("SELECT created_at,type,cash_amount,units_delta FROM units_ledger WHERE investor_id=? ORDER BY id DESC LIMIT 10", (tg_id,)).fetchall()
+    pend_dep = c.execute("SELECT id,asset,amount,status,created_at FROM deposits WHERE investor_id=? ORDER BY id DESC LIMIT 10", (tg_id,)).fetchall()
+    pend_wd = c.execute("SELECT id,cash_estimate,status,eligible_at FROM withdrawals WHERE investor_id=? ORDER BY id DESC LIMIT 10", (tg_id,)).fetchall()
+    latest_nav = c.execute("SELECT date FROM nav_history ORDER BY date DESC LIMIT 1").fetchone()
+    c.close()
+    return {
+        "ok": True,
+        "is_admin": is_admin(tg_id),
+        "deposit_addresses": DEPOSIT_ADDRESSES,
+        "name": i["name"],
+        "kyc_status": i["kyc_status"],
+        "units": u,
+        "nav": n,
+        "nav_updated": latest_nav["date"] if latest_nav else "",
+        "value": u * n,
+        "deposited": cost,
+        "history": [dict(x) for x in hist],
+        "deposits": [dict(x) for x in pend_dep],
+        "withdrawals": [dict(x) for x in pend_wd],
+    }
+
+
+def api_deposit(body):
+    tg_id = int(body.get("tg_id", 0))
+    amount = float(body.get("amount", 0))
+    asset_key = body.get("asset", "").strip().upper()
+    tx = body.get("tx", "").strip()
+    if asset_key not in DEPOSIT_ADDRESSES:
+        return {"ok": False, "error": "Unsupported asset or network"}
+    if not tg_id or amount < 500 or not tx:
+        return {"ok": False, "error": "Invalid deposit (min $500, tx required)"}
+    c = conn()
+    ensure_inv(c, tg_id, f"User{tg_id}")
+    cur = c.execute("INSERT INTO deposits(investor_id,asset,amount,tx_hash,created_at) VALUES(?,?,?,?,?)",
+                    (tg_id, asset_key, amount, tx, now()))
+    did = cur.lastrowid
+    c.commit()
+    c.close()
+    return {"ok": True, "id": did}
+
+
+def api_withdraw(body):
+    tg_id = int(body.get("tg_id", 0))
+    amount = float(body.get("amount", 0))
+    addr = body.get("address", "").strip()
+    if not tg_id or amount < 50 or not addr:
+        return {"ok": False, "error": "Invalid withdrawal (min $50, address required)"}
+    c = conn()
+    i = inv(c, tg_id)
+    if not i:
+        c.close()
+        return {"ok": False, "error": "Not registered"}
+    if i["kyc_status"] != "verified":
+        c.close()
+        return {"ok": False, "error": "KYC must be verified first"}
+    u = units_of(c, tg_id)
+    n = nav(c)
+    if amount > u * n:
+        c.close()
+        return {"ok": False, "error": "Amount exceeds position value"}
+    elig = (datetime.utcnow() + timedelta(days=WITHDRAWAL_NOTICE_DAYS)).isoformat(timespec="seconds")
+    cur = c.execute("INSERT INTO withdrawals(investor_id,units_requested,cash_estimate,destination_address,requested_at,eligible_at) VALUES(?,?,?,?,?,?)",
+                    (tg_id, amount / n, amount, addr, now(), elig))
+    wid = cur.lastrowid
+    c.commit()
+    c.close()
+    return {"ok": True, "id": wid}
+
+
+def api_kyc(body):
+    tg_id = int(body.get("tg_id", 0))
+    full_name = body.get("full_name", "").strip()
+    country = body.get("country", "").strip()
+    id_type = body.get("id_type", "").strip()
+    id_number = body.get("id_number", "").strip()
+    if not tg_id or not full_name or not country or not id_number:
+        return {"ok": False, "error": "Missing KYC fields"}
+    c = conn()
+    ensure_inv(c, tg_id, full_name)
+    c.execute("INSERT INTO kyc_submissions(investor_id,full_name,country,id_type,id_number,submitted_at) VALUES(?,?,?,?,?,?)",
+              (tg_id, full_name, country, id_type, id_number, now()))
+    c.execute("UPDATE investors SET kyc_status='pending' WHERE telegram_id=?", (tg_id,))
+    c.commit()
+    c.close()
+    return {"ok": True}
+
+
+def api_admin_setnav(body):
+    tg_id = int(body.get("tg_id", 0))
+    if not is_admin(tg_id):
+        return {"ok": False, "error": "Admin only"}
+    date = body.get("date", "").strip()
+    price = float(body.get("price", 0))
+    if not date or price <= 0:
+        return {"ok": False, "error": "Invalid date or price"}
+    c = conn()
+    c.execute("INSERT OR REPLACE INTO nav_history(date,nav_per_unit) VALUES(?,?)", (date, price))
+    log(c, tg_id, "setnav", None, f"{date} {price}")
+    c.close()
+    return {"ok": True}
+
+
+def api_admin_pending(tg_id):
+    if not is_admin(tg_id):
+        return {"ok": False, "error": "Admin only"}
+    c = conn()
+    k = [dict(x) for x in c.execute("SELECT * FROM kyc_submissions WHERE status='pending'").fetchall()]
+    d = [dict(x) for x in c.execute("SELECT * FROM deposits WHERE status='pending'").fetchall()]
+    w = [dict(x) for x in c.execute("SELECT * FROM withdrawals WHERE status='pending'").fetchall()]
+    c.close()
+    return {"ok": True, "kyc": k, "deposits": d, "withdrawals": w}
+
+
+def api_admin_confirm_deposit(body):
+    tg_id = int(body.get("tg_id", 0))
+    if not is_admin(tg_id):
+        return {"ok": False, "error": "Admin only"}
+    did = int(body.get("id", 0))
+    c = conn()
+    dep = c.execute("SELECT * FROM deposits WHERE id=? AND status='pending'", (did,)).fetchone()
+    if not dep:
+        c.close()
+        return {"ok": False, "error": "Not found or already processed"}
+    n = nav(c)
+    u = dep["amount"] / n
+    c.execute("UPDATE deposits SET status='confirmed',confirmed_at=? WHERE id=?", (now(), did))
+    c.execute("INSERT INTO units_ledger(investor_id,type,units_delta,nav_at_event,cash_amount,ref_id,created_at) VALUES(?,?,?,?,?,?,?)",
+              (dep["investor_id"], "deposit", u, n, dep["amount"], did, now()))
+    log(c, tg_id, "confirmdeposit", did, u)
+    c.commit()
+    c.close()
+    return {"ok": True, "units": u, "nav": n}
+
+
+def api_admin_approve_withdraw(body):
+    tg_id = int(body.get("tg_id", 0))
+    if not is_admin(tg_id):
+        return {"ok": False, "error": "Admin only"}
+    wid = int(body.get("id", 0))
+    c = conn()
+    w = c.execute("SELECT * FROM withdrawals WHERE id=? AND status='pending'", (wid,)).fetchone()
+    if not w:
+        c.close()
+        return {"ok": False, "error": "Not found or already processed"}
+    if datetime.utcnow() < datetime.fromisoformat(w["eligible_at"]):
+        c.close()
+        return {"ok": False, "error": f"Not eligible until {w['eligible_at'][:10]}"}
+    n = nav(c)
+    u = w["cash_estimate"] / n
+    c.execute("UPDATE withdrawals SET status='approved' WHERE id=?", (wid,))
+    c.execute("INSERT INTO units_ledger(investor_id,type,units_delta,nav_at_event,cash_amount,ref_id,created_at) VALUES(?,?,?,?,?,?,?)",
+              (w["investor_id"], "withdrawal", -u, n, w["cash_estimate"], wid, now()))
+    log(c, tg_id, "approvewithdraw", wid, u)
+    c.commit()
+    c.close()
+    return {"ok": True}
+
+
+def api_admin_mark_paid(body):
+    tg_id = int(body.get("tg_id", 0))
+    if not is_admin(tg_id):
+        return {"ok": False, "error": "Admin only"}
+    wid = int(body.get("id", 0))
+    tx = body.get("tx", "").strip()
+    if not tx:
+        return {"ok": False, "error": "tx hash required"}
+    c = conn()
+    c.execute("UPDATE withdrawals SET status='paid',processed_at=?,tx_hash=? WHERE id=?", (now(), tx, wid))
+    log(c, tg_id, "markpaid", wid, tx)
+    c.commit()
+    c.close()
+    return {"ok": True}
+
+
+def api_admin_verify_kyc(body):
+    tg_id = int(body.get("tg_id", 0))
+    if not is_admin(tg_id):
+        return {"ok": False, "error": "Admin only"}
+    iid = int(body.get("investor_id", 0))
+    c = conn()
+    c.execute("UPDATE investors SET kyc_status='verified' WHERE telegram_id=?", (iid,))
+    c.execute("UPDATE kyc_submissions SET status='verified',reviewed_at=? WHERE investor_id=?", (now(), iid))
+    log(c, tg_id, "verifykyc", iid)
+    c.commit()
+    c.close()
+    return {"ok": True}
+
+
+def api_admin_reject(body):
+    tg_id = int(body.get("tg_id", 0))
+    if not is_admin(tg_id):
+        return {"ok": False, "error": "Admin only"}
+    typ = body.get("type", "").strip().lower()
+    rid = int(body.get("id", 0))
+    tbl = {"deposit": "deposits", "withdrawal": "withdrawals", "kyc": "kyc_submissions"}.get(typ)
+    if not tbl:
+        return {"ok": False, "error": "Invalid type"}
+    c = conn()
+    c.execute(f"UPDATE {tbl} SET status='rejected' WHERE id=?", (rid,))
+    log(c, tg_id, "reject", rid, typ)
+    c.commit()
+    c.close()
+    return {"ok": True}
+
+
+def run_web():
+    class H(BaseHTTPRequestHandler):
+        def _send(self, code, body, ctype="application/json"):
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            if isinstance(body, (dict, list)):
+                body = json.dumps(body)
+            self.wfile.write(body.encode() if isinstance(body, str) else body)
+
+        def do_OPTIONS(self):
+            self.send_response(204)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.end_headers()
+
+        def do_GET(self):
+            parsed = urlparse(self.path)
+            path = parsed.path
+            qs = parse_qs(parsed.query)
+            if path in ("/", "/app"):
+                try:
+                    with open("app.html", "r", encoding="utf-8") as f:
+                        self._send(200, f.read(), "text/html; charset=utf-8")
+                except Exception:
+                    self._send(500, "app.html missing", "text/plain")
+                return
+            if path == "/api/me":
+                self._send(200, api_me(int(qs.get("tg_id", ["0"])[0])))
+                return
+            if path == "/api/admin/pending":
+                self._send(200, api_admin_pending(int(qs.get("tg_id", ["0"])[0])))
+                return
+            self._send(200, {"status": "Meridian Bot is live"})
+
+        def do_POST(self):
+            parsed = urlparse(self.path)
+            path = parsed.path
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            raw = self.rfile.read(length) if length else b"{}"
+            try:
+                body = json.loads(raw.decode("utf-8"))
+            except Exception:
+                body = {}
+            routes = {
+                "/api/deposit": api_deposit,
+                "/api/withdraw": api_withdraw,
+                "/api/kyc": api_kyc,
+                "/api/admin/setnav": api_admin_setnav,
+                "/api/admin/confirmdeposit": api_admin_confirm_deposit,
+                "/api/admin/approvewithdraw": api_admin_approve_withdraw,
+                "/api/admin/markpaid": api_admin_mark_paid,
+                "/api/admin/verifykyc": api_admin_verify_kyc,
+                "/api/admin/reject": api_admin_reject,
+            }
+            fn = routes.get(path)
+            if fn:
+                self._send(200, fn(body))
+                return
+            self._send(404, {"ok": False, "error": "Not found"})
+
+        def log_message(self, format, *args):
+            pass
+
+    port = int(os.environ.get("PORT", 8080))
+    server = HTTPServer(("0.0.0.0", port), H)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+
+def main():
+    init_db()
+    app = Application.builder().token(BOT_TOKEN).build()
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("app", app_cmd))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
+    print("Meridian bot starting...")
+    app.run_polling()
+
+
+if __name__ == "__main__":
+    run_web()
+    main()
