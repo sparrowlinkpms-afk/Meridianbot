@@ -266,7 +266,7 @@ async def menu_router(update, ctx):
         await update.message.reply_text("Admin Panel", reply_markup=admin_buttons())
     else:
         c.close()
-    async def cb(update, ctx):
+async def cb(update, ctx):
     q = update.callback_query
     await q.answer()
     uid = q.from_user.id
@@ -332,7 +332,6 @@ async def menu_router(update, ctx):
         return
 
     c.close()
-
 
 K_NAME, K_COUNTRY, K_IDTYPE, K_IDNUM, K_PHOTO = range(5)
 
